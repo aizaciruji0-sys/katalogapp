@@ -1,0 +1,146 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; connect-src 'self' https:; img-src 'self' blob: https:; style-src 'self' 'unsafe-inline' blob:; script-src 'self' 'unsafe-inline' blob:; object-src 'none'; base-uri 'none'">
+  <title>TRANSCENDENT CORE</title>
+  <style>
+    :root{--bg:#09090b;--fg:#fafafa;--g:4px;--h:44px}
+    *{box-sizing:border-box;margin:0;padding:0;border:0;border-radius:0;font:13px/1.35 system-ui,-apple-system,sans-serif;color-scheme:dark}
+    html,body{background:var(--bg);color:var(--fg);height:100dvh;overflow:hidden;display:flex;flex-direction:column}
+    header,footer{position:sticky;z-index:20;background:var(--bg);padding:var(--g);display:flex;flex-wrap:wrap;gap:var(--g);align-items:center}
+    header{top:0}footer{bottom:0;margin-top:auto}
+    main{flex:1 1 auto;overflow-y:auto;padding:var(--g);display:flex;flex-direction:column;gap:var(--g)}
+    input,select,textarea,button{height:var(--h);padding:0 10px;border:1px solid var(--fg);background:var(--bg);color:var(--fg);flex:1 1 110px;min-width:0}
+    textarea{height:auto;min-height:110px;padding:10px;font-family:monospace;flex:1 1 auto;resize:vertical}
+    button{font-weight:600;text-transform:uppercase;flex:1 1 84px}
+    .row{display:flex;flex-wrap:wrap;gap:var(--g);width:100%;flex:0 0 auto}
+    .bar,.item{padding:8px 6px;font-weight:600;word-break:break-word;flex:0 0 auto}
+    .item{display:flex;justify-content:space-between;align-items:center;gap:var(--g)}
+    .tag{font:11px monospace}[hidden]{display:none!important}
+  </style>
+</head>
+<body>
+  <script>
+    'use strict';
+    (() => {
+      let db = null;
+      const stripMd = r => String(r).trim().replace(/^```[^\n]*\n([\s\S]*?)\n?```$/m, '$1').trim();
+      const $ = (t, a = {}, c = []) => {
+        const n = document.createElement(t);
+        for (const [k, v] of Object.entries(a)) {
+          if (v == null || v === false) continue;
+          if (k === 'text') n.textContent = String(v);
+          else if (k === 'on') Object.entries(v).forEach(([ev, fn]) => n.addEventListener(ev, fn));
+          else if (k === 'className' || k === 'value' || k === 'hidden') n[k] = v;
+          else n.setAttribute(k, String(v));
+        }
+        (Array.isArray(c) ? c : [c]).forEach(x => x != null && x !== false && n.append(x instanceof Node ? x : document.createTextNode(String(x))));
+        return n;
+      };
+      const idb = (op, val) => new Promise(res => {
+        if (!db) return res(op === 'all' ? [] : null);
+        try {
+          const rw = op === 'put' || op === 'del', t = db.transaction('modules', rw ? 'readwrite' : 'readonly');
+          const s = t.objectStore('modules'), r = op === 'all' ? s.getAll() : op === 'del' ? s.delete(val) : s[op](val);
+          t.oncomplete = () => res(rw ? true : r.result);
+          t.onerror = t.onabort = () => res(op === 'all' ? [] : null);
+        } catch { res(op === 'all' ? [] : null); }
+      });
+      const execJs = (code, src = 'script.js') => new Promise((res, rej) => {
+        const u = URL.createObjectURL(new Blob([`${code}\n//# sourceURL=vfs:///${src}`], { type: 'text/javascript' }));
+        document.head.append($('script', { src: u, on: { load: () => { URL.revokeObjectURL(u); res(); }, error: () => { URL.revokeObjectURL(u); rej(new Error(src)); } } }));
+      });
+      const pickFile = (accept, fn) => {
+        const inp = $('input', { type: 'file', accept, hidden: true, on: { change: async e => {
+          const f = e.target.files?.[0]; inp.remove();
+          if (f) { const raw = await f.text(); fn(f, /\.md$/i.test(f.name) ? stripMd(raw) : raw); }
+        } } });
+        document.body.append(inp); inp.click();
+      };
+      const cloudPost = async (url, payload, token = '') => {
+        if (!url) return null;
+        const isGas = /script\.google(usercontent)?\.com/i.test(url);
+        const body = JSON.stringify(token ? { ...payload, token } : payload);
+        const headers = isGas
+          ? { 'Content-Type': 'text/plain;charset=utf-8' }
+          : { 'Content-Type': 'application/json', ...(token ? { Authorization: `Bearer ${token}` } : {}) };
+        try {
+          const r = await fetch(url, { method: 'POST', headers, body, redirect: 'follow' });
+          return r.ok ? await r.json() : null;
+        } catch { return null; }
+      };
+      const loadLocalBoot = async () => {
+        try {
+          const r = await fetch('./boot.js', { cache: 'no-store' });
+          const txt = r.ok ? await r.text() : '';
+          return txt.trim() && !/^\s*</.test(txt) ? txt : '';
+        } catch { return ''; }
+      };
+      const loadCloudBoot = async (url, token) => {
+        const j = await cloudPost(url, { a: 'pull_kernel', appId: 'main' }, token);
+        const m = Array.isArray(j?.modules) ? j.modules.find(x => x?.id === 'boot.js' && x?.code?.trim()) : null;
+        if (m) await idb('put', { id: 'boot.js', code: m.code });
+        return m?.code || '';
+      };
+      const ignite = async (forceUi = false, dbOnly = false, onErr = null) => {
+        const cfg = await idb('get', 'core_api');
+        const host = window.__SINGULARITY__ = {
+          idb, $, execJs, pickFile, cloudPost, activeAppId: 'main', forceUi,
+          getAppApi: () => ({ appId: host.activeAppId || 'main', d1Url: cfg?.d1 || '', gasUrl: cfg?.gas || '', token: cfg?.token || '' }),
+          openBootloader: () => shell('BOOT')
+        };
+        const sources = dbOnly
+          ? [{ src: 'db/boot.js', get: async () => (await idb('get', 'boot.js'))?.code }]
+          : [
+              { src: 'boot.js', get: loadLocalBoot },
+              { src: 'db/boot.js', get: async () => (await idb('get', 'boot.js'))?.code },
+              { src: 'd1/boot.js', get: () => loadCloudBoot(cfg?.d1, cfg?.token) },
+              { src: 'gas/boot.js', get: () => loadCloudBoot(cfg?.gas, cfg?.token) }
+            ];
+        for (const s of sources) {
+          const code = await s.get();
+          if (!code?.trim()) continue;
+          try { await execJs(code, s.src); return true; }
+          catch (e) { onErr?.(`ERROR [${s.src}]`); }
+        }
+        return false;
+      };
+      const shell = async (note = 'BOOT') => {
+        const cfg = (await idb('get', 'core_api')) || {};
+        const st = $('p', { className: 'bar', hidden: !note, text: note });
+        const say = t => { st.textContent = t || ''; st.hidden = !t; };
+        const iD1 = $('input', { placeholder: 'URL D1', value: cfg.d1 || '' });
+        const iGas = $('input', { placeholder: 'URL GAS', value: cfg.gas || '' });
+        const iTok = $('input', { type: 'password', placeholder: 'Token', value: cfg.token || '' });
+        const ta = $('textarea', { placeholder: 'boot.js', text: (await idb('get', 'boot.js'))?.code || '' });
+        document.body.replaceChildren(
+          $('header', {}, [$('div', { className: 'bar', text: 'TRANSCENDENT CORE' })]),
+          $('main', {}, [st, $('div', { className: 'row' }, [iD1, iGas, iTok]), ta]),
+          $('footer', {}, [
+            $('button', { text: '< KEMBALI', on: { click: async () => { if (!(await ignite(true, false, say))) say('KOSONG'); } } }),
+            $('button', { text: 'SIMPAN', on: { click: async () => {
+              const d1 = iD1.value.trim(), gas = iGas.value.trim(), token = iTok.value.trim(), code = stripMd(ta.value);
+              if (!(await idb('put', { id: 'core_api', d1, gas, token }))) return say('DB BLOCKED');
+              if (!(await idb('put', { id: 'boot.js', code }))) return say('GAGAL SIMPAN');
+              if (code) {
+                const mods = [{ id: 'boot.js', type: 'js', code }];
+                [d1, gas].filter(Boolean).forEach(u => cloudPost(u, { a: 'push_kernel', appId: 'main', modules: mods }, token));
+              }
+              if (!(await ignite(true, true, say)) && !code) say('KOSONG');
+            } } }),
+            $('button', { text: 'IMPOR', on: { click: () => pickFile('.js,.md', (f, txt) => { ta.value = txt; say(f.name); }) } })
+          ])
+        );
+      };
+      try {
+        const rq = indexedDB.open('singularity_core_v1', 2);
+        rq.onupgradeneeded = e => { if (!e.target.result.objectStoreNames.contains('modules')) e.target.result.createObjectStore('modules', { keyPath: 'id' }); };
+        rq.onsuccess = async e => { db = e.target.result; if (location.hash === '#core' || !(await ignite(false))) shell(); };
+        rq.onerror = () => shell('DB ERROR');
+      } catch { shell('DB BLOCKED'); }
+    })();
+  </script>
+</body>
+</html>
