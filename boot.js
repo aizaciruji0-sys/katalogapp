@@ -181,7 +181,7 @@ Aturan UI app: tanpa border selain button/input, berjalan di dalam <main> & <foo
 
       if (st.view === 'ai_chat') {
         const core = (await idb('get', 'core_api')) || {};
-        let oauthToken = host.getGoogleToken?.() || '';
+        let oauthToken = host.getGoogleToken?.() || '', gEmail = core.gEmail || '';
         const iCid = $('input', { placeholder: 'Google Client ID', value: core.gClient || '' });
         const iKey = $('input', { type: 'password', placeholder: 'Gemini API Key', value: core.gKey || '' });
         const iTarget = $('input', { placeholder: 'ID App (kosong=auto)', value: st.appId || '' });
@@ -189,8 +189,8 @@ Aturan UI app: tanpa border selain button/input, berjalan di dalam <main> & <foo
 
         renderHeader({
           query: st.q, placeholder: 'Filter riwayat AI / menu...', showGrid: false,
-          note: st.menu ? 'MENU' : (oauthToken ? 'GOOGLE AKTIF' : (core.gKey ? 'API KEY SIAP' : 'CHAT AI GEMINI')),
-          onMenu: () => { st.menu = !st.menu; say(st.menu ? 'MENU' : 'CHAT AI GEMINI'); syncVis('KOSONG'); },
+          note: st.menu ? 'MENU' : (oauthToken ? `GOOGLE: ${gEmail || 'AKTIF'}` : (core.gKey ? 'API KEY SIAP' : 'CHAT AI GEMINI')),
+          onMenu: () => { st.menu = !st.menu; say(st.menu ? 'MENU' : (oauthToken ? `GOOGLE: ${gEmail || 'AKTIF'}` : 'CHAT AI GEMINI')); syncVis('KOSONG'); },
           onSearch: q => { st.q = q; syncVis('KOSONG'); },
           onAdd: () => { taPrompt.value = ''; taPrompt.focus(); say('PROMPT BARU'); }
         });
@@ -212,9 +212,16 @@ Aturan UI app: tanpa border selain button/input, berjalan di dalam <main> & <foo
           btn('AKUN GOOGLE', lock(async () => {
             const cid = iCid.value.trim();
             if (!cid) return say('ISI GOOGLE CLIENT ID');
-            await idb('put', { ...core, id: 'core_api', gClient: cid, gKey: iKey.value.trim() });
-            try { oauthToken = await googleAuth(cid, 'select_account'); say('AKUN GOOGLE TERHUBUNG'); }
-            catch { say('LOGIN GOOGLE GAGAL'); }
+            say('MEMILIH AKUN GOOGLE...');
+            try {
+              oauthToken = await googleAuth(cid, 'select_account');
+              try {
+                const u = await fetch('https://www.googleapis.com/oauth2/v3/userinfo', { headers: { Authorization: `Bearer ${oauthToken}` } });
+                if (u.ok) gEmail = (await u.json())?.email || '';
+              } catch {}
+              await idb('put', { ...core, id: 'core_api', gClient: cid, gKey: iKey.value.trim(), gEmail });
+              say(`GOOGLE: ${gEmail || 'TERHUBUNG'}`);
+            } catch { say('PILIH AKUN BATAL'); }
           })),
           btn('KIRIM AI', lock(async () => {
             const prompt = taPrompt.value.trim();

@@ -112,10 +112,14 @@
         if (!window.google?.accounts?.oauth2) {
           await new Promise((res, rej) => document.head.append($('script', { src: 'https://accounts.google.com/gsi/client', on: { load: res, error: rej } })));
         }
+        if (promptMode === 'select_account' && gToken) {
+          try { window.google.accounts.oauth2.revoke(gToken, () => {}); } catch {}
+          gToken = '';
+        }
         return new Promise((res, rej) => {
           window.google.accounts.oauth2.initTokenClient({
             client_id: clientId,
-            scope: 'https://www.googleapis.com/auth/generative-language.retriever',
+            scope: 'https://www.googleapis.com/auth/generative-language.retriever https://www.googleapis.com/auth/userinfo.email',
             callback: r => r.access_token ? res(gToken = r.access_token) : rej(new Error(r.error || 'AUTH'))
           }).requestAccessToken({ prompt: promptMode });
         });
