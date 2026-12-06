@@ -49,8 +49,14 @@
         } catch { res(op === 'all' ? [] : null); }
       });
       const execJs = (code, src = 'script.js') => new Promise((res, rej) => {
-        const u = URL.createObjectURL(new Blob([`${code}\n//# sourceURL=vfs:///${src}`], { type: 'text/javascript' }));
-        document.head.append($('script', { src: u, on: { load: () => { URL.revokeObjectURL(u); res(); }, error: () => { URL.revokeObjectURL(u); rej(new Error(src)); } } }));
+        let err = null;
+        const onErr = e => { err = e.error || new Error(e.message || src); };
+        window.addEventListener('error', onErr);
+        const s = $('script', { text: `${code}\n//# sourceURL=vfs:///${src}` });
+        document.head.append(s);
+        s.remove();
+        window.removeEventListener('error', onErr);
+        err ? rej(err) : res();
       });
       const pickFile = (accept, fn) => {
         const inp = $('input', { type: 'file', accept, hidden: true, on: { change: async e => {
@@ -102,8 +108,11 @@
         for (const s of sources) {
           const code = await s.get();
           if (!code?.trim()) continue;
-          try { await execJs(code, s.src); return true; }
-          catch (e) { onErr?.(`ERROR [${s.src}]`); }
+          try {
+            await execJs(code, s.src);
+            if (location.hash === '#core') history.replaceState(null, '', location.pathname + location.search);
+            return true;
+          } catch (e) { onErr?.(`ERROR [${s.src}]`); }
         }
         return false;
       };
@@ -137,7 +146,7 @@
       try {
         const rq = indexedDB.open('singularity_core_v1', 2);
         rq.onupgradeneeded = e => { if (!e.target.result.objectStoreNames.contains('modules')) e.target.result.createObjectStore('modules', { keyPath: 'id' }); };
-        rq.onsuccess = async e => { db = e.target.result; if (location.hash === '#core' || !(await ignite(false))) shell(); };
+        rq.onsuccess = async e => { db = e.target.result; if (!(await ignite(false))) shell(); };
         rq.onerror = () => shell('DB ERROR');
       } catch { shell('DB BLOCKED'); }
     })();
