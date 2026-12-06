@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; connect-src 'self' https:; img-src 'self' data: blob: https:; style-src 'self' 'unsafe-inline' blob:; script-src 'self' 'unsafe-inline' blob: https://accounts.google.com; frame-src https://accounts.google.com; object-src 'none'; base-uri 'none'">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; connect-src 'self' https:; img-src 'self' data: blob: https:; style-src 'self' 'unsafe-inline' blob:; script-src 'self' 'unsafe-inline' blob:; object-src 'none'; base-uri 'none'">
   <title>TRANSCENDENT CORE</title>
   <style>
     :root{--bg:#09090b;--fg:#fafafa;--g:4px;--h:44px}
@@ -35,7 +35,7 @@
   <script>
     'use strict';
     (() => {
-      let db = null, gToken = '';
+      let db = null;
       const stripMd = r => String(r).trim().replace(/^```[^\n]*\n([\s\S]*?)\n?```$/, '$1').trim();
       const $ = (t, a = {}, c = []) => {
         const n = document.createElement(t);
@@ -107,23 +107,6 @@
         if (!h.parentNode) document.body.prepend(h);
         return { header: h, noteEl: note !== undefined ? say(note) : say(document.getElementById('u-note')?.textContent || ''), say };
       };
-      const googleAuth = async (clientId = '', promptMode = '') => {
-        if (!clientId) return gToken;
-        if (!window.google?.accounts?.oauth2) {
-          await new Promise((res, rej) => document.head.append($('script', { src: 'https://accounts.google.com/gsi/client', on: { load: res, error: rej } })));
-        }
-        if (promptMode === 'select_account' && gToken) {
-          try { window.google.accounts.oauth2.revoke(gToken, () => {}); } catch {}
-          gToken = '';
-        }
-        return new Promise((res, rej) => {
-          window.google.accounts.oauth2.initTokenClient({
-            client_id: clientId,
-            scope: 'https://www.googleapis.com/auth/generative-language.retriever https://www.googleapis.com/auth/userinfo.email',
-            callback: r => r.access_token ? res(gToken = r.access_token) : rej(new Error(r.error || 'AUTH'))
-          }).requestAccessToken({ prompt: promptMode });
-        });
-      };
       const cloudPost = async (url, payload, token = '') => {
         if (!url) return null;
         const isGas = /script\.google(usercontent)?\.com/i.test(url);
@@ -150,9 +133,9 @@
       const ignite = async (forceUi = false, dbOnly = false, onErr = null) => {
         const cfg = await idb('get', 'core_api');
         const host = window.__SINGULARITY__ = {
-          idb, $, execJs, pickFile, cloudPost, renderHeader, header: renderHeader, say, googleAuth,
-          getGoogleToken: () => gToken, activeAppId: 'main', activeAppApi: null, forceUi,
-          getAppApi: () => { const a = host.activeAppApi || {}; return { appId: host.activeAppId || 'main', d1Url: a.d1 || cfg?.d1 || '', gasUrl: a.gas || cfg?.gas || '', token: a.token || cfg?.token || '', gClient: cfg?.gClient || '', gKey: cfg?.gKey || '' }; },
+          idb, $, execJs, pickFile, cloudPost, renderHeader, header: renderHeader, say,
+          activeAppId: 'main', activeAppApi: null, forceUi,
+          getAppApi: () => { const a = host.activeAppApi || {}; return { appId: host.activeAppId || 'main', d1Url: a.d1 || cfg?.d1 || '', gasUrl: a.gas || cfg?.gas || '', token: a.token || cfg?.token || '', gKey: cfg?.gKey || '' }; },
           openBootloader: () => shell('BOOT')
         };
         const sources = dbOnly
@@ -171,8 +154,6 @@
         const iD1 = $('input', { placeholder: 'URL D1', value: cfg.d1 || '' });
         const iGas = $('input', { placeholder: 'URL GAS', value: cfg.gas || '' });
         const iTok = $('input', { type: 'password', placeholder: 'Token', value: cfg.token || '' });
-        const iGid = $('input', { placeholder: 'Google Client ID (OAuth Gemini)', value: cfg.gClient || '' });
-        const iGkey = $('input', { type: 'password', placeholder: 'Gemini API Key (Opsional)', value: cfg.gKey || '' });
         const ta = $('textarea', { placeholder: 'boot.js', text: bootCode });
         const back = async () => { if (!(await ignite(true, false, say))) say('KOSONG'); };
         const { header, noteEl } = renderHeader({
@@ -187,12 +168,12 @@
         });
         document.body.replaceChildren(
           header, noteEl,
-          $('main', {}, [$('div', { className: 'row' }, [iD1, iGas, iTok]), $('div', { className: 'row' }, [iGid, iGkey]), ta]),
+          $('main', {}, [$('div', { className: 'row' }, [iD1, iGas, iTok]), ta]),
           $('footer', {}, [
             $('button', { text: '< KEMBALI', on: { click: back } }),
             $('button', { text: 'SIMPAN', on: { click: async () => {
-              const d1 = iD1.value.trim(), gas = iGas.value.trim(), token = iTok.value.trim(), gClient = iGid.value.trim(), gKey = iGkey.value.trim(), code = stripMd(ta.value);
-              if (!(await idb('put', { id: 'core_api', d1, gas, token, gClient, gKey }))) return say('DB BLOCKED');
+              const d1 = iD1.value.trim(), gas = iGas.value.trim(), token = iTok.value.trim(), code = stripMd(ta.value);
+              if (!(await idb('put', { ...cfg, id: 'core_api', d1, gas, token }))) return say('DB BLOCKED');
               if (!(await idb('put', { id: 'boot.js', code }))) return say('GAGAL SIMPAN');
               if (code) [d1, gas].filter(Boolean).forEach(u => cloudPost(u, { a: 'push_kernel', appId: 'main', modules: [{ id: 'boot.js', type: 'js', code }] }, token));
               if (!(await ignite(true, true, say)) && !code) say('KOSONG');

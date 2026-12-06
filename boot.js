@@ -4,14 +4,24 @@
   const DEF = 'main', host = window.__SINGULARITY__;
   if (!host?.idb) return;
 
-  const { idb, $, execJs, getAppApi, cloudPost, renderHeader, say, googleAuth } = host;
+  const { idb, $, execJs, getAppApi, cloudPost, renderHeader, say } = host;
   let busy = false;
 
+  const GEMINI_MODELS = [
+    { id: 'gemini-flash-latest', label: 'Gemini Flash Latest (Default)' },
+    { id: 'gemini-2.5-flash', label: 'Gemini 2.5 Flash' },
+    { id: 'gemini-pro-latest', label: 'Gemini Pro Latest' },
+    { id: 'gemini-2.5-pro', label: 'Gemini 2.5 Pro' },
+    { id: 'gemini-2.0-flash', label: 'Gemini 2.0 Flash' }
+  ];
+
   const clean = v => String(v || DEF).trim().toLowerCase().replace(/[^a-z0-9_-]/g, '_') || DEF;
-  const pKey = (a, f) => `${clean(a)}::${String(f || '').trim()}`;
+  const cleanFile = f => String(f || 'app.js').trim().replace(/[^a-zA-Z0-9._-]/g, '_') || 'app.js';
+  const pKey = (a, f) => `${clean(a)}::${cleanFile(f)}`;
   const aKey = a => `app_api::${clean(a)}`;
   const infer = f => (/\.css$/i.test(f) ? 'css' : /\.html?$/i.test(f) ? 'html' : /\.json$/i.test(f) ? 'json' : 'js');
   const parse = s => { const i = String(s || '').indexOf('::'); return i > 0 ? { appId: clean(s.slice(0, i)), fileName: s.slice(i + 2).trim() } : { appId: DEF, fileName: String(s || '').trim() }; };
+  const parseKeys = raw => [...new Set(String(raw || '').split(/[\s,;]+/).map(s => s.trim()).filter(Boolean))];
 
   const toPhoto = f => new Promise(res => {
     if (!f) return res('');
@@ -19,10 +29,12 @@
     rd.onload = () => {
       const img = new Image();
       img.onload = () => {
-        const sc = Math.min(1, 320 / Math.max(img.width || 1, img.height || 1));
-        const c = $('canvas', { width: Math.round(img.width * sc), height: Math.round(img.height * sc) });
-        c.getContext('2d')?.drawImage(img, 0, 0, c.width, c.height);
-        res(c.toDataURL('image/webp', 0.8));
+        try {
+          const sc = Math.min(1, 320 / Math.max(img.width || 1, img.height || 1));
+          const c = $('canvas', { width: Math.round(img.width * sc), height: Math.round(img.height * sc) });
+          c.getContext('2d')?.drawImage(img, 0, 0, c.width, c.height);
+          res(c.toDataURL('image/webp', 0.8));
+        } catch { res(String(rd.result || '')); }
       };
       img.onerror = () => res(String(rd.result || ''));
       img.src = String(rd.result || '');
@@ -44,15 +56,100 @@
   };
 
   const push = async () => {
-    const { d1Url, gasUrl, token } = getAppApi(), urls = [d1Url, gasUrl].filter(Boolean);
-    if (!urls.length) return;
-    const all = (await idb('all')) || [], boot = all.find(x => x?.id === 'boot.js');
-    const apis = all.filter(x => String(x?.id || '').startsWith('app_api::')).map(({ id, d1 = '', gas = '', token: t = '', photo = '' }) => ({ id, d1, gas, token: t, photo }));
-    const modules = [...(boot?.code?.trim() ? [{ id: 'boot.js', type: 'js', code: boot.code }] : []), ...apis, ...(await store()).parts.filter(m => m.code.trim()).map(({ id, type, code }) => ({ id, type, code }))];
-    await Promise.all(urls.map(u => cloudPost(u, { a: 'push_kernel', appId: DEF, modules }, token)));
+    try {
+      const { d1Url, gasUrl, token } = getAppApi(), urls = [d1Url, gasUrl].filter(Boolean);
+      if (!urls.length) return;
+      const all = (await idb('all')) || [], boot = all.find(x => x?.id === 'boot.js');
+      const apis = all.filter(x => String(x?.id || '').startsWith('app_api::')).map(({ id, d1 = '', gas = '', token: t = '', photo = '' }) => ({ id, d1, gas, token: t, photo }));
+      const modules = [...(boot?.code?.trim() ? [{ id: 'boot.js', type: 'js', code: boot.code }] : []), ...apis, ...(await store()).parts.filter(m => m.code.trim()).map(({ id, type, code }) => ({ id, type, code }))];
+      await Promise.all(urls.map(u => cloudPost(u, { a: 'push_kernel', appId: DEF, modules }, token)));
+    } catch {}
   };
 
-  const askGemini = async (prompt, targetAid = '', existing = [], auth = {}, allApps = []) => {
+  // Mesin Failover Lokal saat Cloud AI tidak dapat dijangkau / offline
+  const localFailover = (prompt, targetAid = '', existing = [], allApps = [], reason = '') => {
+    const low = prompt.toLowerCase();
+    const note = reason ? ` [LOCAL FAILOVER: ${reason}]` : ' [LOCAL FAILOVER]';
+
+    if (/\b(hapus|delete|buang|remove)\b/.test(low)) {
+      const found = targetAid || allApps.find(a => low.includes(a));
+      if (found) return { action: 'delete', appId: found, summary: `Hapus ${found}${note}`, _failover: 'LOCAL' };
+    }
+
+    if (/\b(copy|duplikat|clone|salin)\b/.test(low)) {
+      const m = low.match(/(?:copy|duplikat|clone|salin)\s+(?:app\s+)?([a-z0-9_-]+)(?:\s+(?:ke|to|jadi)\s+([a-z0-9_-]+))?/);
+      const src = targetAid || clean(m?.[1] || allApps.find(a => low.includes(a)) || '');
+      if (src) {
+        const dst = clean(m?.[2] || `${src}_copy`);
+        return { action: 'copy', sourceAppId: src, appId: dst, summary: `Duplikat ${src} -> ${dst}${note}`, _failover: 'LOCAL' };
+      }
+    }
+
+    if (/\b(daftar|list|lihat|baca|info|status)\b/.test(low) && !/\b(buat|create|bikin|ubah|edit|tambah)\b/.test(low)) {
+      const info = existing.length
+        ? `File di ${targetAid}: ${existing.map(f => f.fileName).join(', ')}`
+        : `Aplikasi tersimpan: ${allApps.join(', ') || 'kosong'}`;
+      return { action: 'read', summary: `${info}${note}`, _failover: 'LOCAL' };
+    }
+
+    const mName = low.match(/(?:buat|create|bikin|app)\s+([a-z0-9_-]+)/);
+    const aid = targetAid || clean(mName?.[1] || 'app_lokal');
+    const title = aid.toUpperCase();
+    const code = `'use strict';
+(() => {
+  const { idb, $, say, header } = window.__SINGULARITY__;
+  const PREFIX = 'data::${aid}::';
+  const main = document.querySelector('main'), foot = document.querySelector('footer');
+  let q = '';
+  const inp = $('input', { placeholder: 'Catatan / Item ${title}...' });
+  const list = $('div', { style: 'display:contents' });
+
+  const render = async () => {
+    const rows = ((await idb('all')) || []).filter(x => String(x?.id || '').startsWith(PREFIX));
+    const vis = rows.filter(r => !q || String(r.val || '').toLowerCase().includes(q));
+    list.replaceChildren(...vis.map(r => $('div', { className: 'item' }, [
+      $('span', { text: r.val }),
+      $('button', { text: 'HAPUS', style: 'flex:0 0 72px', on: { click: async () => { await idb('del', r.id); say('DIHAPUS'); render(); } } })
+    ])));
+    say(vis.length ? '' : 'KOSONG');
+  };
+
+  header({
+    placeholder: 'Cari di ${title}...',
+    onSearch: v => { q = v.trim().toLowerCase(); render(); },
+    onAdd: () => inp.focus()
+  });
+
+  main.replaceChildren($('div', { className: 'row' }, [inp]), list);
+  foot.replaceChildren(
+    $('button', { text: 'SIMPAN', on: { click: async () => {
+      const val = inp.value.trim();
+      if (!val) return say('ISI DATA');
+      await idb('put', { id: PREFIX + Date.now(), val });
+      inp.value = ''; say('TERSIMPAN'); render();
+    } } })
+  );
+  render();
+})();`;
+    return {
+      action: 'upsert',
+      appId: aid,
+      summary: `Template offline ${title} dibuat${note}`,
+      files: [{ fileName: 'app.js', type: 'js', code }],
+      _failover: 'LOCAL'
+    };
+  };
+
+  const askGemini = async (prompt, targetAid = '', existing = [], cfg = {}, allApps = []) => {
+    const keys = parseKeys(cfg.apiKey);
+    const failoverOn = cfg.failover !== false;
+    const primary = String(cfg.model || '').trim() || 'gemini-flash-latest';
+
+    if (!keys.length) {
+      if (failoverOn) return localFailover(prompt, targetAid, existing, allApps, 'TANPA API KEY');
+      throw new Error('ISI GEMINI API KEY');
+    }
+
     const sys = `Arsitek & Operator CRUD+COPY SINGULARITY / TRANSCENDENT CORE.
 Aplikasi tersedia: [${allApps.join(', ') || 'kosong'}].
 Tentukan action JSON:
@@ -87,23 +184,65 @@ Aturan UI app: tanpa border selain button/input, berjalan di dalam <main> & <foo
         }
       }
     };
-    const headers = { 'Content-Type': 'application/json' };
-    let url = 'https://generativelanguage.googleapis.com/v1beta/models/gemini-3-flash-preview:generateContent';
-    if (auth.oauthToken) headers.Authorization = `Bearer ${auth.oauthToken}`;
-    else if (auth.apiKey) url += `?key=${encodeURIComponent(auth.apiKey)}`;
-    else throw new Error('LOGIN GOOGLE / ISI KEY');
 
-    for (let i = 0; i < 3; i++) {
-      const r = await fetch(url, { method: 'POST', headers, body: JSON.stringify(body) });
-      if (r.ok) {
-        const j = await r.json();
-        const txt = j?.candidates?.[0]?.content?.parts?.[0]?.text || '{}';
-        return JSON.parse(txt);
+    const models = failoverOn
+      ? [...new Set([primary, ...GEMINI_MODELS.map(m => m.id)])]
+      : [primary];
+    const activeKeys = failoverOn ? keys : [keys[0]];
+    let lastErr = 'GEMINI GAGAL';
+
+    for (let kIdx = 0; kIdx < activeKeys.length; kIdx++) {
+      const apiKey = activeKeys[kIdx];
+      for (let mIdx = 0; mIdx < models.length; mIdx++) {
+        const model = models[mIdx];
+        const isFailoverStep = kIdx > 0 || mIdx > 0;
+        if (isFailoverStep) say(`FAILOVER -> KEY#${kIdx + 1} · ${model}`);
+        const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`;
+
+        for (let attempt = 0; attempt < 2; attempt++) {
+          const ctrl = new AbortController();
+          const timer = setTimeout(() => ctrl.abort(), 25000);
+          try {
+            const r = await fetch(url, {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify(body),
+              signal: ctrl.signal
+            });
+            clearTimeout(timer);
+            const j = await r.json().catch(() => ({}));
+            if (r.ok) {
+              const raw = j?.candidates?.[0]?.content?.parts?.[0]?.text || '{}';
+              const cleanJson = raw.trim().replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/, '');
+              const parsed = JSON.parse(cleanJson);
+              if (isFailoverStep) {
+                parsed._failover = `KEY#${kIdx + 1}/${model}`;
+                parsed.summary = `${parsed.summary || 'SELESAI'} [FAILOVER: KEY#${kIdx + 1} · ${model}]`;
+              }
+              return parsed;
+            }
+            const msg = j?.error?.message || `HTTP ${r.status}`;
+            lastErr = msg;
+            if (/api key|permission|quota|billing|exceeded/i.test(msg) || r.status === 403 || r.status === 429) break;
+            if (r.status === 404 || r.status === 400) break;
+            if (r.status >= 500) await new Promise(ok => setTimeout(ok, 800 * (2 ** attempt)));
+            else break;
+          } catch (e) {
+            clearTimeout(timer);
+            lastErr = e.name === 'AbortError' ? 'TIMEOUT' : (e.message || lastErr);
+            if (e.name === 'SyntaxError') {
+              lastErr = 'JSON AI TIDAK VALID';
+              break;
+            }
+            if (attempt === 0) await new Promise(ok => setTimeout(ok, 600));
+          }
+        }
+        if (/api key|permission|403/i.test(lastErr)) break;
       }
-      if (r.status !== 429 && r.status < 500) throw new Error(`HTTP ${r.status}`);
-      await new Promise(ok => setTimeout(ok, 1000 * (2 ** i)));
     }
-    throw new Error('GEMINI SIBUK');
+
+    if (failoverOn) return localFailover(prompt, targetAid, existing, allApps, lastErr);
+    throw new Error(lastErr);
   };
 
   const launch = async (appId = DEF, onFail = null) => {
@@ -116,9 +255,9 @@ Aturan UI app: tanpa border selain button/input, berjalan di dalam <main> & <foo
     main.innerHTML = ''; foot.innerHTML = ''; foot.hidden = false;
     const cfgHeader = (opts = {}) => renderHeader({
       placeholder: `Cari di ${aid.toUpperCase()}...`, showGrid: false,
-      onMenu: () => renderDataset(''),
       onAdd: () => main.querySelector('input:not([type="file"]),textarea')?.focus(),
-      ...opts
+      ...opts,
+      onMenu: () => (opts.onMenu ? opts.onMenu() : renderDataset(''))
     });
     host.header = cfgHeader;
     const { header, noteEl } = cfgHeader({ note: '' });
@@ -128,7 +267,7 @@ Aturan UI app: tanpa border selain button/input, berjalan di dalam <main> & <foo
     if (html) main.innerHTML = html;
     for (const js of files.filter(p => p.type === 'js')) {
       try { await execJs(js.code, `${encodeURIComponent(aid)}/${encodeURIComponent(js.fileName)}`); }
-      catch { onFail?.(`GAGAL [${aid}/${js.fileName}]`); return false; }
+      catch (err) { onFail?.(`GAGAL [${aid}/${js.fileName}]: ${err?.message || ''}`); return false; }
     }
     return true;
   };
@@ -173,24 +312,76 @@ Aturan UI app: tanpa border selain button/input, berjalan di dalam <main> & <foo
     const menuBox = () => $('div', { className: 'row menu-drawer', hidden: true }, [
       { l: 'DATASET APP', k: 'dataset app menu home daftar aplikasi', f: () => { st.menu = false; st.view = 'apps'; st.appId = st.fileId = null; st.q = ''; say(''); draw(); } },
       { l: 'CHAT AI', k: 'chat ai gemini buat aplikasi otomatis', f: () => { st.menu = false; st.view = 'ai_chat'; st.q = ''; say('CHAT AI GEMINI'); draw(); } },
-      { l: 'BOOT / API', k: 'boot api token shell d1 gas kernel google', f: () => { st.menu = false; host.openBootloader?.(); } }
+      { l: 'KONFIGURASI GEMINI', k: 'konfigurasi gemini api key model ai failover', f: () => { st.menu = false; st.view = 'gemini_cfg'; st.q = ''; say('KONFIGURASI GEMINI'); draw(); } },
+      { l: 'BOOT / API', k: 'boot api token shell d1 gas kernel', f: () => { st.menu = false; host.openBootloader?.(); } }
     ].map(i => $('button', { text: i.l, 'data-filter': `${i.l} ${i.k}`, on: { click: i.f } })));
 
     const draw = async () => {
       const { apps, parts, metas } = await store();
 
+      if (st.view === 'gemini_cfg') {
+        const core = (await idb('get', 'core_api')) || {};
+        const curModel = core.gModel || 'gemini-flash-latest';
+        let failoverOn = core.gFailover !== false;
+        const taKeys = $('textarea', { placeholder: 'Gemini API Key (bisa multi-key dipisah baris baru / koma untuk Failover)', text: core.gKey || '' });
+        const modelOpts = GEMINI_MODELS.some(m => m.id === curModel)
+          ? GEMINI_MODELS
+          : [{ id: curModel, label: curModel }, ...GEMINI_MODELS];
+        const sModel = $('select', { value: curModel }, modelOpts.map(m => $('option', { value: m.id, text: m.label, selected: m.id === curModel })));
+        const statusTxt = () => {
+          const n = parseKeys(taKeys.value).length;
+          return `${n ? `${n} KEY` : '0 KEY'} · ${sModel.value} · FO:${failoverOn ? 'ON' : 'OFF'}`;
+        };
+        const bFail = btn(`FAILOVER: ${failoverOn ? 'ON' : 'OFF'}`, () => {
+          failoverOn = !failoverOn;
+          bFail.textContent = `FAILOVER: ${failoverOn ? 'ON' : 'OFF'}`;
+          say(statusTxt());
+        });
+
+        renderHeader({
+          query: st.q, placeholder: 'Filter menu...', showGrid: false,
+          note: st.menu ? 'MENU' : statusTxt(),
+          onMenu: () => { st.menu = !st.menu; say(st.menu ? 'MENU' : statusTxt()); syncVis('KOSONG'); },
+          onSearch: q => { st.q = q; syncVis('KOSONG'); },
+          onAdd: () => { taKeys.value = ''; sModel.value = 'gemini-flash-latest'; failoverOn = true; bFail.textContent = 'FAILOVER: ON'; taKeys.focus(); say('RESET KE DEFAULT'); }
+        });
+
+        main.replaceChildren(
+          menuBox(),
+          $('div', { className: 'active-sec', style: 'display:contents' }, [
+            $('div', { className: 'row' }, [sModel, bFail]),
+            taKeys
+          ])
+        );
+
+        footer.replaceChildren(
+          btn('< KEMBALI', () => { st.view = st.appId ? 'app_form' : 'apps'; st.q = ''; say(''); draw(); }),
+          btn('SIMPAN', lock(async () => {
+            const gKey = parseKeys(taKeys.value).join('\n');
+            const gModel = sModel.value || 'gemini-flash-latest';
+            const ok = await idb('put', { ...core, id: 'core_api', gKey, gModel, gFailover: failoverOn });
+            say(ok ? `DISIMPAN (${parseKeys(gKey).length} KEY · FO:${failoverOn ? 'ON' : 'OFF'})` : 'GAGAL SIMPAN DB');
+          }))
+        );
+        return syncVis('KOSONG');
+      }
+
       if (st.view === 'ai_chat') {
         const core = (await idb('get', 'core_api')) || {};
-        let oauthToken = host.getGoogleToken?.() || '', gEmail = core.gEmail || '';
-        const iCid = $('input', { placeholder: 'Google Client ID', value: core.gClient || '' });
-        const iKey = $('input', { type: 'password', placeholder: 'Gemini API Key', value: core.gKey || '' });
+        const rawKey = (core.gKey || '').trim();
+        const keyCount = parseKeys(rawKey).length;
+        const curModel = (core.gModel || 'gemini-flash-latest').trim();
+        const failoverOn = core.gFailover !== false;
         const iTarget = $('input', { placeholder: 'ID App (kosong=auto)', value: st.appId || '' });
         const taPrompt = $('textarea', { placeholder: 'Perintah CRUD / Copy app (misal: buat app kasir, copy app kasir ke toko2, hapus app lama)...' });
+        const aiStatus = keyCount
+          ? `${keyCount} KEY · ${curModel}${failoverOn ? ' · FO:ON' : ''}`
+          : (failoverOn ? 'FAILOVER LOKAL AKTIF (0 KEY)' : 'BELUM KONFIGURASI GEMINI');
 
         renderHeader({
           query: st.q, placeholder: 'Filter riwayat AI / menu...', showGrid: false,
-          note: st.menu ? 'MENU' : (oauthToken ? `GOOGLE: ${gEmail || 'AKTIF'}` : (core.gKey ? 'API KEY SIAP' : 'CHAT AI GEMINI')),
-          onMenu: () => { st.menu = !st.menu; say(st.menu ? 'MENU' : (oauthToken ? `GOOGLE: ${gEmail || 'AKTIF'}` : 'CHAT AI GEMINI')); syncVis('KOSONG'); },
+          note: st.menu ? 'MENU' : aiStatus,
+          onMenu: () => { st.menu = !st.menu; say(st.menu ? 'MENU' : aiStatus); syncVis('KOSONG'); },
           onSearch: q => { st.q = q; syncVis('KOSONG'); },
           onAdd: () => { taPrompt.value = ''; taPrompt.focus(); say('PROMPT BARU'); }
         });
@@ -198,7 +389,6 @@ Aturan UI app: tanpa border selain button/input, berjalan di dalam <main> & <foo
         main.replaceChildren(
           menuBox(),
           $('div', { className: 'active-sec', style: 'display:contents' }, [
-            $('div', { className: 'row' }, [iCid, iKey]),
             $('div', { className: 'row' }, [iTarget]),
             taPrompt,
             ...st.chat.map(c => $('div', { className: 'item', 'data-filter': `${c.role} ${c.text}` }, [
@@ -209,39 +399,22 @@ Aturan UI app: tanpa border selain button/input, berjalan di dalam <main> & <foo
 
         footer.replaceChildren(
           btn('< KEMBALI', () => { st.view = st.appId ? 'app_form' : 'apps'; st.q = ''; say(''); draw(); }),
-          btn('AKUN GOOGLE', lock(async () => {
-            const cid = iCid.value.trim();
-            if (!cid) return say('ISI GOOGLE CLIENT ID');
-            say('MEMILIH AKUN GOOGLE...');
-            try {
-              oauthToken = await googleAuth(cid, 'select_account');
-              try {
-                const u = await fetch('https://www.googleapis.com/oauth2/v3/userinfo', { headers: { Authorization: `Bearer ${oauthToken}` } });
-                if (u.ok) gEmail = (await u.json())?.email || '';
-              } catch {}
-              await idb('put', { ...core, id: 'core_api', gClient: cid, gKey: iKey.value.trim(), gEmail });
-              say(`GOOGLE: ${gEmail || 'TERHUBUNG'}`);
-            } catch { say('PILIH AKUN BATAL'); }
-          })),
           btn('KIRIM AI', lock(async () => {
             const prompt = taPrompt.value.trim();
             if (!prompt) return say('ISI PROMPT AI');
-            const cid = iCid.value.trim(), apiKey = iKey.value.trim();
-            await idb('put', { ...core, id: 'core_api', gClient: cid, gKey: apiKey });
-            if (!oauthToken && cid) {
-              try { oauthToken = await googleAuth(cid, ''); } catch {}
-            }
+            if (!keyCount && !failoverOn) return say('BUKA MENU > KONFIGURASI GEMINI');
             const target = iTarget.value.trim() ? clean(iTarget.value) : '';
             const existing = target ? parts.filter(p => p.appId === target) : [];
-            say('GEMINI MEMPROSES...');
+            say(keyCount ? `GEMINI (${curModel}) MEMPROSES...` : 'FAILOVER LOKAL MEMPROSES...');
             try {
-              const res = await askGemini(prompt, target, existing, { oauthToken, apiKey }, apps);
+              const res = await askGemini(prompt, target, existing, { apiKey: rawKey, model: curModel, failover: failoverOn }, apps);
               const act = res.action || 'upsert';
               const aid = target || clean(res.appId || 'app_ai');
+              const foTag = res._failover ? ` [FO:${res._failover}]` : '';
 
               if (act === 'read') {
                 st.chat.unshift({ role: 'AI', text: res.summary || `APPS: ${apps.join(', ') || 'KOSONG'}` });
-                say('AI: INFO DITERIMA');
+                say(`AI: INFO DITERIMA${foTag}`);
                 return draw();
               }
 
@@ -253,7 +426,7 @@ Aturan UI app: tanpa border selain button/input, berjalan di dalam <main> & <foo
                 push();
                 st.chat.unshift({ role: 'AI', text: `HAPUS ${delId.toUpperCase()} — ${res.summary || 'DIHAPUS'}` });
                 if (st.appId === delId) st.appId = null;
-                say(`APP DIHAPUS: ${delId.toUpperCase()}`);
+                say(`APP DIHAPUS: ${delId.toUpperCase()}${foTag}`);
                 return draw();
               }
 
@@ -267,26 +440,27 @@ Aturan UI app: tanpa border selain button/input, berjalan di dalam <main> & <foo
                 await idb('put', { id: aKey(dstId), d1: srcMeta.d1 || '', gas: srcMeta.gas || '', token: srcMeta.token || '', photo: srcMeta.photo || '' });
                 for (const f of srcFiles) await idb('put', { id: pKey(dstId, f.fileName), type: f.type, code: f.code });
                 for (const f of (res.files || [])) {
-                  const fn = String(f.fileName || '').trim();
+                  const fn = cleanFile(f.fileName);
                   if (fn) await idb('put', { id: pKey(dstId, fn), type: infer(fn), code: String(f.code || '') });
                 }
                 push();
                 st.chat.unshift({ role: 'AI', text: `COPY ${srcId.toUpperCase()} -> ${dstId.toUpperCase()} — ${res.summary || 'SELESAI'}` });
                 st.view = 'app_form'; st.appId = dstId; st.isNew = false; st.q = '';
-                say(`APP DICOPY: ${dstId.toUpperCase()}`);
+                say(`APP DICOPY: ${dstId.toUpperCase()}${foTag}`);
                 return draw();
               }
 
-              if (!Array.isArray(res.files) || !res.files.length) return say('HASIL AI KOSONG');
+              const validFiles = Array.isArray(res.files) ? res.files.filter(f => String(f?.code || '').trim()) : [];
+              if (!validFiles.length) return say('HASIL AI KOSONG');
               if (!(await idb('get', aKey(aid)))) await idb('put', { id: aKey(aid), d1: '', gas: '', token: '', photo: '' });
-              for (const f of res.files) {
-                const fn = String(f.fileName || 'app.js').trim();
-                await idb('put', { id: pKey(aid, fn), type: infer(fn), code: String(f.code || '') });
+              for (const f of validFiles) {
+                const fn = cleanFile(f.fileName);
+                await idb('put', { id: pKey(aid, fn), type: infer(fn), code: String(f.code) });
               }
               push();
-              st.chat.unshift({ role: 'AI', text: `${aid.toUpperCase()} (${res.files.length} file) — ${res.summary || 'SELESAI'}` });
+              st.chat.unshift({ role: 'AI', text: `${aid.toUpperCase()} (${validFiles.length} file) — ${res.summary || 'SELESAI'}` });
               st.view = 'app_form'; st.appId = aid; st.isNew = false; st.q = '';
-              say(`APP DISIMPAN: ${aid.toUpperCase()}`);
+              say(`APP DISIMPAN: ${aid.toUpperCase()}${foTag}`);
               draw();
             } catch (e) { say(`AI ERROR: ${e.message || 'GAGAL'}`); }
           }))
@@ -319,7 +493,7 @@ Aturan UI app: tanpa border selain button/input, berjalan di dalam <main> & <foo
         const btns = [
           btn('< KEMBALI', () => { st.view = 'app_form'; st.fileId = null; st.q = ''; say(''); draw(); }),
           btn('SIMPAN', lock(async () => {
-            const fn = iF.value.trim() || `modul.${sT.value}`, next = pKey(aid, fn);
+            const fn = cleanFile(iF.value.trim() || `modul.${sT.value}`), next = pKey(aid, fn);
             if ((isNew || cur.id !== next) && await idb('get', next)) return say('FILE ADA');
             if (!isNew && cur.id !== next) await idb('del', cur.id);
             await idb('put', { id: next, type: sT.value, code: ta.value }); push();
@@ -328,7 +502,7 @@ Aturan UI app: tanpa border selain button/input, berjalan di dalam <main> & <foo
         ];
         if (!isNew) btns.push(
           btn('DUPLIKAT', lock(async () => {
-            const raw = iF.value.trim() || cur.fileName || `modul.${sT.value}`, mk = k => raw.replace(/(\.[^.]+)$/, `${k}$1`) === raw ? `${raw}${k}` : raw.replace(/(\.[^.]+)$/, `${k}$1`);
+            const raw = cleanFile(iF.value.trim() || cur.fileName || `modul.${sT.value}`), mk = k => raw.replace(/(\.[^.]+)$/, `${k}$1`) === raw ? `${raw}${k}` : raw.replace(/(\.[^.]+)$/, `${k}$1`);
             let fn = mk('_copy'), n = 2;
             while (await idb('get', pKey(aid, fn))) fn = mk(`_copy${n++}`);
             const cid = pKey(aid, fn);
