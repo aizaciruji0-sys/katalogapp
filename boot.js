@@ -43,6 +43,15 @@
     return { apps: [...apps].sort(), parts: parts.sort((a, b) => a.fileName.localeCompare(b.fileName)), metas };
   };
 
+  const push = async () => {
+    const { d1Url, gasUrl, token } = getAppApi(), urls = [d1Url, gasUrl].filter(Boolean);
+    if (!urls.length) return;
+    const all = (await idb('all')) || [], boot = all.find(x => x?.id === 'boot.js');
+    const apis = all.filter(x => String(x?.id || '').startsWith('app_api::')).map(({ id, d1 = '', gas = '', token: t = '', photo = '' }) => ({ id, d1, gas, token: t, photo }));
+    const modules = [...(boot?.code?.trim() ? [{ id: 'boot.js', type: 'js', code: boot.code }] : []), ...apis, ...(await store()).parts.filter(m => m.code.trim()).map(({ id, type, code }) => ({ id, type, code }))];
+    await Promise.all(urls.map(u => cloudPost(u, { a: 'push_kernel', appId: DEF, modules }, token)));
+  };
+
   const askGemini = async (prompt, targetAid = '', existing = [], auth = {}, allApps = []) => {
     const sys = `Arsitek & Operator CRUD+COPY SINGULARITY / TRANSCENDENT CORE.
 Aplikasi tersedia: [${allApps.join(', ') || 'kosong'}].
@@ -167,7 +176,47 @@ Aturan UI app: tanpa border selain button/input, berjalan di dalam <main> & <foo
       { l: 'BOOT / API', k: 'boot api token shell d1 gas kernel google', f: () => { st.menu = false; host.openBootloader?.(); } }
     ].map(i => $('button', { text: i.l, 'data-filter': `${i.l} ${i.k}`, on: { click: i.f } })));
 
-            btn('KIRIM AI', lock(async () => {
+    const draw = async () => {
+      const { apps, parts, metas } = await store();
+
+      if (st.view === 'ai_chat') {
+        const core = (await idb('get', 'core_api')) || {};
+        let oauthToken = host.getGoogleToken?.() || '';
+        const iCid = $('input', { placeholder: 'Google Client ID', value: core.gClient || '' });
+        const iKey = $('input', { type: 'password', placeholder: 'Gemini API Key', value: core.gKey || '' });
+        const iTarget = $('input', { placeholder: 'ID App (kosong=auto)', value: st.appId || '' });
+        const taPrompt = $('textarea', { placeholder: 'Perintah CRUD / Copy app (misal: buat app kasir, copy app kasir ke toko2, hapus app lama)...' });
+
+        renderHeader({
+          query: st.q, placeholder: 'Filter riwayat AI / menu...', showGrid: false,
+          note: st.menu ? 'MENU' : (oauthToken ? 'GOOGLE AKTIF' : (core.gKey ? 'API KEY SIAP' : 'CHAT AI GEMINI')),
+          onMenu: () => { st.menu = !st.menu; say(st.menu ? 'MENU' : 'CHAT AI GEMINI'); syncVis('KOSONG'); },
+          onSearch: q => { st.q = q; syncVis('KOSONG'); },
+          onAdd: () => { taPrompt.value = ''; taPrompt.focus(); say('PROMPT BARU'); }
+        });
+
+        main.replaceChildren(
+          menuBox(),
+          $('div', { className: 'active-sec', style: 'display:contents' }, [
+            $('div', { className: 'row' }, [iCid, iKey]),
+            $('div', { className: 'row' }, [iTarget]),
+            taPrompt,
+            ...st.chat.map(c => $('div', { className: 'item', 'data-filter': `${c.role} ${c.text}` }, [
+              $('strong', { text: `${c.role}: ${c.text}` })
+            ]))
+          ])
+        );
+
+        footer.replaceChildren(
+          btn('< KEMBALI', () => { st.view = st.appId ? 'app_form' : 'apps'; st.q = ''; say(''); draw(); }),
+          btn('AKUN GOOGLE', lock(async () => {
+            const cid = iCid.value.trim();
+            if (!cid) return say('ISI GOOGLE CLIENT ID');
+            await idb('put', { ...core, id: 'core_api', gClient: cid, gKey: iKey.value.trim() });
+            try { oauthToken = await googleAuth(cid, 'select_account'); say('AKUN GOOGLE TERHUBUNG'); }
+            catch { say('LOGIN GOOGLE GAGAL'); }
+          })),
+          btn('KIRIM AI', lock(async () => {
             const prompt = taPrompt.value.trim();
             if (!prompt) return say('ISI PROMPT AI');
             const cid = iCid.value.trim(), apiKey = iKey.value.trim();

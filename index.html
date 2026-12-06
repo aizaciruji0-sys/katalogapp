@@ -36,7 +36,7 @@
     'use strict';
     (() => {
       let db = null, gToken = '';
-      const stripMd = r => String(r).trim().replace(/^```[^\n]*\n([\s\S]*?)\n?```$/m, '$1').trim();
+      const stripMd = r => String(r).trim().replace(/^```[^\n]*\n([\s\S]*?)\n?```$/, '$1').trim();
       const $ = (t, a = {}, c = []) => {
         const n = document.createElement(t);
         for (const [k, v] of Object.entries(a)) {
